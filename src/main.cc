@@ -102,10 +102,11 @@ int main(int argc, char** argv) {
 
     // ── Root layout: flex row ─────────────────────────────────────────
     auto root_row = std::make_shared<FlexRow>();
-    root_row->setFixedSize(820, 600);
+    root_row->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // fills the window
 
     // ══ LEFT PANEL ═══════════════════════════════════════════════════
     auto left = std::make_shared<FlexColumn>();
+    left->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
     left->setFixedSize(280, 0.0f);
     left->setPadding(12);
     left->setGap(8);
@@ -124,6 +125,7 @@ int main(int argc, char** argv) {
 
     // Contact list scroll
     auto list_column = std::make_shared<FlexColumn>();
+    list_column->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
     list_column->setGap(2);
     *list_col = list_column;
 
@@ -142,6 +144,7 @@ int main(int argc, char** argv) {
 
     // ══ RIGHT PANEL ═══════════════════════════════════════════════════
     auto right = std::make_shared<FlexColumn>();
+    right->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
     right->setFlexGrow(1.0f);
     right->setBackgroundColor(Color{0.10f, 0.10f, 0.10f, 1.0f});
     root_row->addChild(right);
@@ -340,6 +343,7 @@ int main(int argc, char** argv) {
 
         // Form fields
         auto form = std::make_shared<FlexColumn>();
+        form->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
         form->setPadding(20);
         form->setGap(12);
         rp->addChild(form);
@@ -349,6 +353,7 @@ int main(int argc, char** argv) {
                               const std::string& initial,
                               std::shared_ptr<std::shared_ptr<Widget>> out_ptr) {
             auto row = std::make_shared<FlexColumn>();
+            row->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
             row->setGap(4);
             auto lbl = std::make_shared<TextWidget>(label, 11.0f);
             lbl->setColor(0.5f, 0.5f, 0.5f, 1.0f);
