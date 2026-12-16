@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
 
             std::string display_name = c.first_name + " " + c.last_name;
             if (display_name == " ") display_name = c.email;
+            if (display_name.empty()) display_name = !c.organization.empty() ? c.organization : !c.phone.empty() ? c.phone : "No name";
             auto row = std::make_shared<ButtonWidget>(display_name);
             row->setFixedSize(0.0f, 44);
 
