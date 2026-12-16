@@ -95,7 +95,16 @@ public:
             if (!lower(path).ends_with(".vcf")) { Toast::show("Drop an address card (.vcf) here"); return; }
             import(XApplication::takeDroppedFile(), path);
         });
-        if (!open_path.empty()) import({}, open_path);
+        const auto show = [this](const std::string& w) {            // "contact:12"
+            if (!w.starts_with("contact:")) return;
+            const auto id = static_cast<uint32_t>(personal::intOr(std::string_view(w).substr(8), 1, UINT32_MAX, 0));
+            if (form_) { (void)Toast::show("Save or cancel what's open first"); return; }
+            selected_ = id;
+            if (find(id)) { showDetail(id); showList(); }            // (else once they're read)
+        };
+        XApplication::setOnOpen(show);
+        if (open_path.starts_with("contact:")) show(open_path);
+        else if (!open_path.empty()) import({}, open_path);
         load();
     }
 
@@ -434,7 +443,7 @@ private:
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string open_path;                              // --open <path>: a card to import
+    std::string open_path;                              // --open <path>: a card to import, or "contact:12"
     for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--open") == 0) open_path = argv[i + 1];
     static Contacts contacts;
     auto root = contacts.build();
