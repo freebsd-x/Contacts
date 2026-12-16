@@ -1,529 +1,442 @@
-// Contacts.xapp — Address Book for FreeBSD-X
+// Contacts.xapp — the address book.
 //
-// Layout:
-//   Left panel (280px):  search bar + alphabetical contact list + "+" button
-//   Right panel (flex):  contact detail view OR add/edit form
+// Left: a search, the people by last name, "+ Add Contact", import and export of cards
+// (.vcf). Right: the one selected, or the form to change or add one: several numbers and
+// addresses, each with what it is, a postal address, a birthday (the Calendar shows it),
+// and notes.
 //
-// Features:
-//   • Alphabetical list (last name, first name)
-//   • Search filters list in real time
-//   • Detail view: full name, email, phone, org, notes + Edit / Delete
-//   • Add / Edit form with Save / Cancel
-//   • vCard (.vcf) drag-and-drop import via setOnDrop
-//   • ContactChanged broadcast keeps list live
-//   • MIME handler: "text/vcard" → opens .vcf via ImportVCard
+// The compositor keeps them (com.freebsdx.Contacts). Cards can also be dropped here, or
+// opened with it ("text/vcard").
 
 #include "xkit/widget.h"
 #include "xkit/application.h"
+#include "xkit/dialog.h"
+#include "xkit/file_dialog.h"
+#include "xkit/text_call.h"
+#include "xkit/toast.h"
 #include "xkit/xbus_client.h"
+#include "shared/personal_data.h"
 #include "shared/protocol.h"
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
-#include <cstring>
-#include <cstdlib>
-#include <functional>
-#include <algorithm>
-#include <sstream>
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
+using personal::Contact;
 
-// ── Local contact model ───────────────────────────────────────────────────────
+namespace {
 
-struct LocalContact {
-    uint32_t    id{};
-    std::string first_name;
-    std::string last_name;
-    std::string email;
-    std::string phone;
-    std::string organization;
-    std::string notes;
-};
+constexpr const char* kService = "com.freebsdx.Contacts";
+constexpr Color kBlue{0.20f, 0.50f, 0.90f, 1.0f}, kGrey{0.25f, 0.25f, 0.28f, 1.0f}, kRed{0.75f, 0.15f, 0.15f, 1.0f};
 
-static LocalContact fromEntry(const ContactEntry& e) {
-    LocalContact c;
-    c.id           = e.id_;
-    c.first_name   = e.first_name_;
-    c.last_name    = e.last_name_;
-    c.email        = e.email_;
-    c.phone        = e.phone_;
-    c.organization = e.organization_;
-    c.notes        = e.notes_;
-    return c;
+std::string lower(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+std::string digits(const std::string& s) {
+    std::string out;
+    for (const char c : s) if (c >= '0' && c <= '9') out += c;
+    return out;
 }
 
-static void toEntry(ContactEntry& e, const LocalContact& c) {
-    e.id_ = c.id;
-    std::strncpy(e.first_name_,   c.first_name.c_str(),   sizeof(e.first_name_)   - 1);
-    std::strncpy(e.last_name_,    c.last_name.c_str(),    sizeof(e.last_name_)    - 1);
-    std::strncpy(e.email_,        c.email.c_str(),        sizeof(e.email_)        - 1);
-    std::strncpy(e.phone_,        c.phone.c_str(),        sizeof(e.phone_)        - 1);
-    std::strncpy(e.organization_, c.organization.c_str(), sizeof(e.organization_) - 1);
-    std::strncpy(e.notes_,        c.notes.c_str(),        sizeof(e.notes_)        - 1);
+bool matches(const Contact& c, const std::string& words) {
+    const auto in = [&](const std::string& s) { return lower(s).find(words) != std::string::npos; };
+    if (in(c.first + " " + c.last) || in(c.last + " " + c.first) || in(c.last + c.first) || in(c.organization) || in(c.address) || in(c.notes)) return true;
+    for (const auto& [label, v] : c.emails) if (in(v)) return true;
+    const std::string number = digits(words);
+    const bool only_number = words.find_first_not_of("0123456789 -+().") == std::string::npos && number.size() > 1;
+    for (const auto& [label, v] : c.phones) if (in(v) || (only_number && digits(v).find(number) != std::string::npos)) return true;
+    return false;
 }
 
-// ── App ───────────────────────────────────────────────────────────────────────
+std::shared_ptr<TextWidget> caption(const std::string& text) {
+    auto t = std::make_shared<TextWidget>(text, 11.0f);
+    t->setColor(0.58f, 0.58f, 0.58f, 1.0f);
+    return t;
+}
 
-int main(int argc, char** argv) {
-    // Check for --open <path> to import a vCard on launch
-    std::string open_path;
-    for (int i = 1; i < argc - 1; ++i) {
-        if (std::string(argv[i]) == "--open") {
-            open_path = argv[i + 1];
-            break;
-        }
+std::shared_ptr<ButtonWidget> button(const std::string& text, float w, Color color, std::function<void()> done) {
+    auto b = std::make_shared<ButtonWidget>(text);
+    b->setFixedSize(w, 30);
+    b->setBackgroundColor(color);
+    b->setBorderRadius(6.0f);
+    b->onClick(std::move(done));
+    return b;
+}
+
+class Contacts {
+public:
+    std::shared_ptr<Widget> build() {
+        auto root = std::make_shared<FlexRow>();
+        root->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // fills the window
+        root->addChild(buildLeft());
+        right_ = std::make_shared<FlexColumn>();
+        right_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        right_->setFlexGrow(1.0f);
+        right_->setBackgroundColor(Color{0.10f, 0.10f, 0.10f, 1.0f});
+        root->addChild(right_);
+        showNone();
+        return root;
     }
 
-    // ── Shared state ─────────────────────────────────────────────────────────
-    auto contacts     = std::make_shared<std::vector<LocalContact>>();
-    auto selected_id  = std::make_shared<uint32_t>(0);
-    auto search_query = std::make_shared<std::string>("");
-    auto editing      = std::make_shared<bool>(false); // true = add/edit form open
-    auto edit_id      = std::make_shared<uint32_t>(0); // 0 = new contact
-
-    // Forward declarations (populated below)
-    auto list_col  = std::make_shared<std::shared_ptr<Widget>>();
-    auto detail_col= std::make_shared<std::shared_ptr<Widget>>();
-    auto right_pane= std::make_shared<std::shared_ptr<Widget>>();
-
-    // ── Edit form fields (shared_ptr to allow lambda capture) ────────────────
-    auto ef_first = std::make_shared<std::shared_ptr<Widget>>();
-    auto ef_last  = std::make_shared<std::shared_ptr<Widget>>();
-    auto ef_email = std::make_shared<std::shared_ptr<Widget>>();
-    auto ef_phone = std::make_shared<std::shared_ptr<Widget>>();
-    auto ef_org   = std::make_shared<std::shared_ptr<Widget>>();
-    auto ef_notes = std::make_shared<std::shared_ptr<Widget>>();
-
-    // Rebuild lambdas — forward-declared
-    auto rebuild_list   = std::make_shared<std::function<void()>>();
-    auto show_detail    = std::make_shared<std::function<void(uint32_t)>>();
-    auto show_edit_form = std::make_shared<std::function<void(uint32_t)>>();
-
-    // ── Root layout: flex row ─────────────────────────────────────────
-    auto root_row = std::make_shared<FlexRow>();
-    root_row->setCrossAxisAlignment(CrossAxisAlignment::Stretch);   // fills the window
-
-    // ══ LEFT PANEL ═══════════════════════════════════════════════════
-    auto left = std::make_shared<FlexColumn>();
-    left->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-    left->setFixedSize(280, 0.0f);
-    left->setPadding(12);
-    left->setGap(8);
-    left->setBackgroundColor(Color{0.13f, 0.13f, 0.13f, 1.0f});
-    root_row->addChild(left);
-
-    // Search bar
-    auto search_input = std::make_shared<TextInputWidget>("");
-    search_input->setPlaceholder("Search contacts…");
-    search_input->setFixedSize(0.0f, 32);
-    search_input->setOnChanged([search_query, rebuild_list](const std::string& q) {
-        *search_query = q;
-        if (*rebuild_list) (*rebuild_list)();
-    });
-    left->addChild(search_input);
-
-    // Contact list scroll
-    auto list_column = std::make_shared<FlexColumn>();
-    list_column->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-    list_column->setGap(2);
-    *list_col = list_column;
-
-    auto list_scroll = std::make_shared<ScrollViewWidget>(list_column);
-    list_scroll->setFlexGrow(1.0f);
-    left->addChild(list_scroll);
-
-    // "+" Add contact button
-    auto add_btn = std::make_shared<ButtonWidget>("+ Add Contact");
-    add_btn->setFixedSize(0.0f, 36);
-    add_btn->setBackgroundColor(Color{0.20f, 0.50f, 0.90f, 1.0f});
-    add_btn->onClick([show_edit_form]() {
-        if (*show_edit_form) (*show_edit_form)(0);
-    });
-    left->addChild(add_btn);
-
-    // ══ RIGHT PANEL ═══════════════════════════════════════════════════
-    auto right = std::make_shared<FlexColumn>();
-    right->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-    right->setFlexGrow(1.0f);
-    right->setBackgroundColor(Color{0.10f, 0.10f, 0.10f, 1.0f});
-    root_row->addChild(right);
-    *right_pane = right;
-
-    // ── Empty-state placeholder ───────────────────────────────────────
-    auto empty_label = std::make_shared<TextWidget>("Select a contact", 16.0f);
-    empty_label->setColor(0.5f, 0.5f, 0.5f, 1.0f);
-    empty_label->setPadding(40);
-    right->addChild(empty_label);
-
-    // ══ REBUILD LIST LAMBDA ════════════════════════════════════════════
-    *rebuild_list = [=]() {
-        auto lc = std::static_pointer_cast<FlexColumn>(*list_col);
-        if (!lc) return;
-        lc->clearChildren();
-
-        // Filter contacts
-        std::string ql = *search_query;
-        auto toLower = [](std::string s) {
-            for (auto& c : s)
-                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            return s;
-        };
-        std::string qll = toLower(ql);
-
-        // Sort alphabetically
-        std::vector<LocalContact> sorted = *contacts;
-        std::sort(sorted.begin(), sorted.end(), [](const LocalContact& a, const LocalContact& b) {
-            if (a.last_name != b.last_name) return a.last_name < b.last_name;
-            return a.first_name < b.first_name;
+    void start(XBusClient& xbus, const std::string& open_path) {
+        XApplication::setTitle("Contacts");
+        xbus.OnBroadcast([this](const XBusMessage& m) {
+            if (std::strcmp(m.service_name_, kService) == 0 && m.opcode_ == static_cast<uint32_t>(ContactsOpcode::ContactChanged)) load();
         });
+        XApplication::setOnDrop("text/uri-list", [this](float, float, const std::string& uri) {
+            std::string path = uri.substr(0, uri.find_first_of("\r\n"));
+            if (path.starts_with("file://")) path = path.substr(7);
+            if (!lower(path).ends_with(".vcf")) { Toast::show("Drop an address card (.vcf) here"); return; }
+            import(XApplication::takeDroppedFile(), path);
+        });
+        if (!open_path.empty()) import({}, open_path);
+        load();
+    }
 
-        for (const auto& c : sorted) {
-            if (!qll.empty()) {
-                bool match =
-                    toLower(c.first_name).find(qll)   != std::string::npos ||
-                    toLower(c.last_name).find(qll)    != std::string::npos ||
-                    toLower(c.email).find(qll)        != std::string::npos ||
-                    toLower(c.phone).find(qll)        != std::string::npos ||
-                    toLower(c.organization).find(qll) != std::string::npos;
-                if (!match) continue;
-            }
+private:
+    // ── The list ────────────────────────────────────────────────────────────
+    std::shared_ptr<Widget> buildLeft() {
+        auto left = std::make_shared<FlexColumn>();
+        left->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        left->setFixedSize(280, 0.0f);
+        left->setPadding(12);
+        left->setGap(8);
+        left->setBackgroundColor(Color{0.13f, 0.13f, 0.13f, 1.0f});
 
-            std::string display_name = c.first_name + " " + c.last_name;
-            if (display_name == " ") display_name = c.email;
-            if (display_name.empty()) display_name = !c.organization.empty() ? c.organization : !c.phone.empty() ? c.phone : "No name";
-            auto row = std::make_shared<ButtonWidget>(display_name);
+        auto search = std::make_shared<TextInputWidget>("");
+        search->setPlaceholder("Search contacts…");
+        search->setFixedSize(0.0f, 32);
+        search->setOnChanged([this](const std::string& q) { words_ = lower(q); showList(); });
+        left->addChild(search);
+
+        list_ = std::make_shared<FlexColumn>();
+        list_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        list_->setGap(2);
+        auto scroll = std::make_shared<ScrollViewWidget>(list_);
+        scroll->setFlexGrow(1.0f);
+        left->addChild(scroll);
+
+        auto add = button("+ Add Contact", 0.0f, kBlue, [this] { showForm(Contact{}); });
+        add->setFixedSize(0.0f, 36);
+        left->addChild(add);
+        auto files = std::make_shared<FlexRow>();
+        files->setGap(8);
+        for (auto& b : {button("Import…", 0.0f, kGrey, [this] { pickToImport(); }), button("Export all…", 0.0f, kGrey, [this] { exportCards(0, "Contacts.vcf"); })}) {
+            b->setFlexGrow(1.0f);
+            files->addChild(b);
+        }
+        left->addChild(files);
+        return left;
+    }
+
+    void load() {
+        callWithText<ContactsStatusResponse>(kService, ContactsOpcode::ListAll, 0u, "", [this](const ContactsStatusResponse&, const std::string& text) {
+            people_.clear();
+            for (const auto& f : personal::readRecords(text)) people_.push_back(personal::contactFrom(f));
+            if (selected_ && !find(selected_)) {
+                selected_ = 0;
+                if (!form_) showNone();
+            } else if (selected_ && !form_) showDetail(selected_);
+            showList();
+        });
+    }
+
+    const Contact* find(uint32_t id) const {
+        for (const Contact& c : people_) if (c.id == id) return &c;
+        return nullptr;
+    }
+
+    void showList() {
+        list_->clearChildren();
+        for (const Contact& c : people_) {                // (they come sorted)
+            if (!words_.empty() && !matches(c, words_)) continue;
+            auto row = std::make_shared<ButtonWidget>(c.name());
             row->setFixedSize(0.0f, 44);
-
-            uint32_t cid = c.id;
-            bool is_selected = (cid == *selected_id);
-            if (is_selected)
-                row->setBackgroundColor(Color{0.20f, 0.50f, 0.90f, 0.25f});
-            else
-                row->setBackgroundColor(Color{0.0f, 0.0f, 0.0f, 0.0f});
-
-            row->onClick([cid, show_detail]() {
-                if (*show_detail) (*show_detail)(cid);
-            });
-            lc->addChild(row);
+            row->setBackgroundColor(c.id == selected_ ? Color{0.20f, 0.50f, 0.90f, 0.25f} : Color{0.0f, 0.0f, 0.0f, 0.0f});
+            row->onClick([this, id = c.id] { showDetail(id); showList(); });
+            list_->addChild(row);
         }
+        if (!list_->children().empty()) return;
+        auto hint = std::make_shared<TextWidget>(people_.empty() ? "No contacts" : "No results", 13.0f);
+        hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);   // ≥ 4.5:1 on the list panel
+        hint->setPadding(12);
+        list_->addChild(hint);
+    }
 
-        if (sorted.empty() || (contacts->empty())) {
-            auto hint = std::make_shared<TextWidget>("No contacts", 13.0f);
-            hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);   // ≥ 4.5:1 on the list panel
-            hint->setPadding(12);
-            lc->addChild(hint);
-        }
-    };
+    // ── One of them ─────────────────────────────────────────────────────────
+    void showNone() {
+        form_ = false;
+        right_->clearChildren();
+        auto hint = std::make_shared<TextWidget>("Select a contact", 16.0f);
+        hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);
+        hint->setPadding(40);
+        right_->addChild(hint);
+    }
 
-    // ══ SHOW DETAIL LAMBDA ════════════════════════════════════════════
-    *show_detail = [=](uint32_t cid) {
-        *selected_id = cid;
-        *editing = false;
+    // What's under the title, in a view that scrolls.
+    std::shared_ptr<FlexColumn> page(float gap) {
+        auto col = std::make_shared<FlexColumn>();
+        col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+        col->setPadding(20);
+        col->setGap(gap);
+        auto scroll = std::make_shared<ScrollViewWidget>(col);
+        scroll->setFlexGrow(1.0f);
+        right_->addChild(scroll);
+        return col;
+    }
 
-        auto rp = std::static_pointer_cast<FlexColumn>(*right_pane);
-        if (!rp) return;
-        rp->clearChildren();
+    void showDetail(uint32_t id) {
+        const Contact* found = find(id);
+        if (!found) return showNone();
+        const Contact c = *found;
+        selected_ = id;
+        form_ = false;
+        right_->clearChildren();
 
-        // Find contact
-        LocalContact* found = nullptr;
-        for (auto& c : *contacts) {
-            if (c.id == cid) { found = &c; break; }
-        }
-        if (!found) {
-            auto lbl = std::make_shared<TextWidget>("Contact not found", 14.0f);
-            lbl->setColor(0.5f,0.5f,0.5f,1.0f);
-            lbl->setPadding(40);
-            rp->addChild(lbl);
-            (*rebuild_list)();
-            return;
-        }
-
-        const auto& c = *found;
-
-        // Header: full name + action buttons
-        auto hdr = std::make_shared<FlexRow>();
-        hdr->setPadding(20);
-        hdr->setGap(8);
-        rp->addChild(hdr);
-
-        auto name_lbl = std::make_shared<TextWidget>(c.first_name + " " + c.last_name, 22.0f);
-        name_lbl->setColor(1.0f,1.0f,1.0f,1.0f);
-        name_lbl->setFlexGrow(1.0f);
-        hdr->addChild(name_lbl);
-
-        auto edit_btn = std::make_shared<ButtonWidget>("Edit");
-        edit_btn->setFixedSize(60, 30);
-        uint32_t edit_cid = cid;
-        edit_btn->onClick([edit_cid, show_edit_form]() {
-            if (*show_edit_form) (*show_edit_form)(edit_cid);
-        });
-        hdr->addChild(edit_btn);
-
-        auto del_btn = std::make_shared<ButtonWidget>("Delete");
-        del_btn->setFixedSize(70, 30);
-        del_btn->setBackgroundColor(Color{0.75f, 0.15f, 0.15f, 1.0f});
-        del_btn->onClick([cid, contacts, selected_id, rebuild_list, right_pane]() {
-            ContactsIdRequest req{};
-            req.id_ = cid;
-            auto* xbus = XApplication::getBus();
-            if (!xbus) return;
-            xbus->Call("com.freebsdx.Contacts",
-                       static_cast<uint32_t>(ContactsOpcode::Delete),
-                       {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                       [contacts, cid, selected_id, rebuild_list, right_pane](const XBusMessage&) {
-                           contacts->erase(std::remove_if(contacts->begin(), contacts->end(),
-                               [cid](const LocalContact& c){ return c.id == cid; }),
-                               contacts->end());
-                           *selected_id = 0;
-                           auto rp2 = std::static_pointer_cast<FlexColumn>(*right_pane);
-                           if (rp2) {
-                               rp2->clearChildren();
-                               auto lbl = std::make_shared<TextWidget>("Select a contact", 16.0f);
-                               lbl->setColor(0.5f,0.5f,0.5f,1.0f);
-                               lbl->setPadding(40);
-                               rp2->addChild(lbl);
-                           }
-                           if (*rebuild_list) (*rebuild_list)();
-                       });
-        });
-        hdr->addChild(del_btn);
-
-        rp->addChild(std::make_shared<DividerWidget>());
-
-        // Fields
-        auto fields_col = std::make_shared<FlexColumn>();
-        fields_col->setPadding(20);
-        fields_col->setGap(16);
-        rp->addChild(fields_col);
-
-        auto make_field = [&](const std::string& label, const std::string& value) {
-            if (value.empty()) return;
-            auto row = std::make_shared<FlexColumn>();
-            row->setGap(4);
-            auto lbl = std::make_shared<TextWidget>(label, 11.0f);
-            lbl->setColor(0.5f, 0.5f, 0.5f, 1.0f);
-            row->addChild(lbl);
-            auto val = std::make_shared<TextWidget>(value, 15.0f);
-            val->setColor(0.9f, 0.9f, 0.9f, 1.0f);
-            row->addChild(val);
-            fields_col->addChild(row);
-        };
-
-        make_field("EMAIL",        c.email);
-        make_field("PHONE",        c.phone);
-        make_field("ORGANIZATION", c.organization);
-        make_field("NOTES",        c.notes);
-
-        (*rebuild_list)();
-    };
-
-    // ══ SHOW EDIT FORM LAMBDA ════════════════════════════════════════
-    *show_edit_form = [=](uint32_t cid) {
-        *edit_id = cid;
-        *editing = true;
-        *selected_id = cid;
-
-        auto rp = std::static_pointer_cast<FlexColumn>(*right_pane);
-        if (!rp) return;
-        rp->clearChildren();
-
-        // Find existing contact (if editing)
-        LocalContact existing;
-        if (cid != 0) {
-            for (const auto& c : *contacts)
-                if (c.id == cid) { existing = c; break; }
-        }
-
-        // Title
-        auto title_lbl = std::make_shared<TextWidget>(cid == 0 ? "New Contact" : "Edit Contact", 18.0f);
-        title_lbl->setColor(1.0f, 1.0f, 1.0f, 1.0f);
-        title_lbl->setPadding(20);
-        rp->addChild(title_lbl);
-        rp->addChild(std::make_shared<DividerWidget>());
-
-        // Form fields
-        auto form = std::make_shared<FlexColumn>();
-        form->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-        form->setPadding(20);
-        form->setGap(12);
-        rp->addChild(form);
-
-        auto make_input = [&](const std::string& label,
-                              const std::string& placeholder,
-                              const std::string& initial,
-                              std::shared_ptr<std::shared_ptr<Widget>> out_ptr) {
-            auto row = std::make_shared<FlexColumn>();
-            row->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
-            row->setGap(4);
-            auto lbl = std::make_shared<TextWidget>(label, 11.0f);
-            lbl->setColor(0.5f, 0.5f, 0.5f, 1.0f);
-            row->addChild(lbl);
-            auto inp = std::make_shared<TextInputWidget>(initial);
-            inp->setPlaceholder(placeholder);
-            inp->setFixedSize(0.0f, 32);
-            *out_ptr = inp;
-            row->addChild(inp);
-            form->addChild(row);
-        };
-
-        make_input("FIRST NAME", "First name", existing.first_name, ef_first);
-        // The form opens ready to type into (focus stayed on "+ Add Contact").
-        std::static_pointer_cast<TextInputWidget>(*ef_first)->setAutofocus(true);
-        make_input("LAST NAME",  "Last name",  existing.last_name,  ef_last);
-        make_input("EMAIL",      "Email address", existing.email,   ef_email);
-        make_input("PHONE",      "Phone number",  existing.phone,   ef_phone);
-        make_input("ORGANIZATION","Organization",  existing.organization, ef_org);
-        make_input("NOTES",      "Notes",         existing.notes,   ef_notes);
-
-        // Buttons row
-        auto btn_row = std::make_shared<FlexRow>();
-        btn_row->setPadding(20);
-        btn_row->setGap(12);
-        rp->addChild(btn_row);
-
-        auto save_btn = std::make_shared<ButtonWidget>("Save", [=]() {
-            LocalContact nc;
-            nc.id           = *edit_id;
-            auto get_text = [](std::shared_ptr<std::shared_ptr<Widget>> p) -> std::string {
-                if (!p || !*p) return {};
-                auto* inp = dynamic_cast<TextInputWidget*>((*p).get());
-                return inp ? inp->getText() : std::string{};
-            };
-            nc.first_name   = get_text(ef_first);
-            nc.last_name    = get_text(ef_last);
-            nc.email        = get_text(ef_email);
-            nc.phone        = get_text(ef_phone);
-            nc.organization = get_text(ef_org);
-            nc.notes        = get_text(ef_notes);
-
-            ContactEntry entry{};
-            toEntry(entry, nc);
-
-            auto opcode = (*edit_id == 0)
-                ? ContactsOpcode::Add
-                : ContactsOpcode::Update;
-
-            auto* xbus = XApplication::getBus();
-            if (!xbus) return;
-            xbus->Call("com.freebsdx.Contacts",
-                       static_cast<uint32_t>(opcode),
-                       {reinterpret_cast<const uint8_t*>(&entry), sizeof(entry)},
-                       [contacts, selected_id, show_detail, rebuild_list](const XBusMessage& ack) {
-                           ContactEntry r{};
-                           std::memcpy(&r, ack.payload_, sizeof(r));
-                           if (r.id_ == 0) return;
-                           LocalContact saved = fromEntry(r);
-                           bool found = false;
-                           for (auto& c : *contacts) {
-                               if (c.id == saved.id) { c = saved; found = true; break; }
-                           }
-                           if (!found) contacts->push_back(saved);
-                           *selected_id = saved.id;
-                           if (*rebuild_list) (*rebuild_list)();
-                           if (*show_detail)  (*show_detail)(saved.id);
-                       });
-        });
-        save_btn->setFixedSize(80, 36);
-        save_btn->setBackgroundColor(Color{0.20f, 0.50f, 0.90f, 1.0f});
-        btn_row->addChild(save_btn);
-
-        auto cancel_btn = std::make_shared<ButtonWidget>("Cancel", [=]() {
-            uint32_t prev = *selected_id;
-            if (prev != 0 && *show_detail)
-                (*show_detail)(prev);
-            else {
-                auto rp2 = std::static_pointer_cast<FlexColumn>(*right_pane);
-                if (rp2) {
-                    rp2->clearChildren();
-                    auto lbl = std::make_shared<TextWidget>("Select a contact", 16.0f);
-                    lbl->setColor(0.5f,0.5f,0.5f,1.0f);
-                    lbl->setPadding(40);
-                    rp2->addChild(lbl);
-                }
-            }
-        });
-        cancel_btn->setFixedSize(80, 36);
-        btn_row->addChild(cancel_btn);
-    };
-
-    return XApplication::Run(root_row, "/tmp/freebsdx.sock", false, false,
-        [=](XBusClient& xbus) {
-            XApplication::setTitle("Contacts");
-
-            // Paged loader for all contacts
-            auto load_page = std::make_shared<std::function<void(uint32_t)>>();
-            *load_page = [=](uint32_t page) {
-                auto* xbus2 = XApplication::getBus();
-                if (!xbus2) return;
-                ContactsPageRequest req{};
-                req.page_ = page;
-                xbus2->Call("com.freebsdx.Contacts",
-                            static_cast<uint32_t>(ContactsOpcode::List),
-                            {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                            [page, contacts, rebuild_list, load_page](const XBusMessage& ack) {
-                                ContactsListPage pg{};
-                                std::memcpy(&pg, ack.payload_, sizeof(pg));
-                                if (pg.valid_) {
-                                    LocalContact c = fromEntry(pg.entry_);
-                                    bool exists = false;
-                                    for (auto& ec : *contacts)
-                                        if (ec.id == c.id) { exists = true; break; }
-                                    if (!exists) contacts->push_back(c);
-                                }
-                                if (pg.has_more_ && *load_page)
-                                    (*load_page)(page + 1);
-                                else if (*rebuild_list)
-                                    (*rebuild_list)();
-                            });
-            };
-            (*load_page)(0);
-
-            // Broadcast handler
-            xbus.OnBroadcast([=](const XBusMessage& msg) {
-                if (std::strcmp(msg.service_name_, "com.freebsdx.Contacts") != 0) return;
-                if (msg.opcode_ != static_cast<uint32_t>(ContactsOpcode::ContactChanged)) return;
-                contacts->clear();
-                auto* xbus2 = XApplication::getBus();
-                if (!xbus2) return;
-                ContactsPageRequest req{};
-                req.page_ = 0;
-                xbus2->Call("com.freebsdx.Contacts",
-                            static_cast<uint32_t>(ContactsOpcode::List),
-                            {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                            [contacts, rebuild_list](const XBusMessage& ack) {
-                                ContactsListPage pg{};
-                                std::memcpy(&pg, ack.payload_, sizeof(pg));
-                                if (pg.valid_) contacts->push_back(fromEntry(pg.entry_));
-                                if (*rebuild_list) (*rebuild_list)();
-                            });
-            });
-
-            // Drag and drop (.vcf import)
-            XApplication::setOnDrop("text/uri-list",
-                [](float /*x*/, float /*y*/, const std::string& uri) {
-                    std::string path = uri;
-                    if (path.rfind("file://", 0) == 0) path = path.substr(7);
-                    if (path.size() < 4 ||
-                        path.substr(path.size() - 4) != ".vcf") return;
-                    ContactsImportRequest req{};
-                    std::strncpy(req.path_, path.c_str(), sizeof(req.path_) - 1);
-                    auto* xbus2 = XApplication::getBus();
-                    if (!xbus2) return;
-                    xbus2->Call("com.freebsdx.Contacts",
-                                static_cast<uint32_t>(ContactsOpcode::ImportVCard),
-                                {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                                [](const XBusMessage&) {});
+        auto head = std::make_shared<FlexRow>();
+        head->setCrossAxisAlignment(CrossAxisAlignment::Center);
+        head->setPadding(20);
+        head->setGap(8);
+        auto name = std::make_shared<TextWidget>(c.name(), 22.0f);
+        name->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+        name->setFlexGrow(1.0f);
+        head->addChild(name);
+        head->addChild(button("Edit", 60, kGrey, [this, c] { showForm(c); }));
+        head->addChild(button("Export…", 80, kGrey, [this, c] { exportCards(c.id, c.name() + ".vcf"); }));
+        head->addChild(button("Delete", 70, kRed, [c] {
+            Dialog::confirm("Delete this contact?", personal::cut(c.name(), 60) + " will be gone for good.", "Delete", [c] {
+                callWithText<ContactsStatusResponse>(kService, ContactsOpcode::Delete, ContactsIdRequest{c.id, {}}, "", [](const ContactsStatusResponse& r, const std::string&) {
+                    if (!r.success_) Toast::show("Couldn't be deleted from the disk");
                 });
+            });
+        }));
+        right_->addChild(head);
+        right_->addChild(std::make_shared<DividerWidget>());
 
-            // --open <path> import on launch
-            if (!open_path.empty()) {
-                ContactsImportRequest req{};
-                std::strncpy(req.path_, open_path.c_str(), sizeof(req.path_) - 1);
-                xbus.Call("com.freebsdx.Contacts",
-                          static_cast<uint32_t>(ContactsOpcode::ImportVCard),
-                          {reinterpret_cast<const uint8_t*>(&req), sizeof(req)},
-                          [](const XBusMessage&) {});
+        auto fields = page(16);
+        const auto field = [&](const std::string& label, const std::string& value) {
+            if (value.empty()) return;
+            auto col = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{caption(label)});
+            col->setGap(4);
+            for (size_t at = 0; at <= value.size();) {      // (a TextWidget is one line)
+                const size_t nl = std::min(value.find('\n', at), value.size());
+                auto line = std::make_shared<TextWidget>(value.substr(at, nl - at), 15.0f);
+                line->setColor(0.9f, 0.9f, 0.9f, 1.0f);
+                col->addChild(line);
+                at = nl + 1;
             }
+            fields->addChild(col);
+        };
+        for (const auto& [label, v] : c.phones) field(label.empty() ? "Phone" : label, v);
+        for (const auto& [label, v] : c.emails) field(label.empty() ? "Email" : label == "Email" ? label : label + " email", v);
+        field("Organization", c.organization);
+        field("Address", c.address);
+        if (c.birth_month) {
+            static constexpr const char* kMonth[] = {"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+            field("Birthday", std::string(kMonth[c.birth_month]) + " " + std::to_string(c.birth_day) + (c.birth_year ? ", " + std::to_string(c.birth_year) : ""));
+        }
+        field("Notes", c.notes);
+    }
+
+    // ── The form ────────────────────────────────────────────────────────────
+    // Numbers or addresses: rows of what it is, the value, and a button to take it away.
+    struct Rows {
+        std::vector<std::string> kinds;
+        std::string hint, add;
+        struct Row { std::shared_ptr<DropdownWidget> kind; std::shared_ptr<TextInputWidget> value; };
+        std::vector<Row> rows;
+        std::shared_ptr<FlexColumn> col = std::make_shared<FlexColumn>();
+
+        void append(const std::string& label, const std::string& value, bool focus = false) {
+            int at = 0;
+            const auto it = std::find(kinds.begin(), kinds.end(), label);
+            if (it != kinds.end()) at = static_cast<int>(it - kinds.begin());
+            auto options = kinds;
+            if (it == kinds.end() && !label.empty()) {      // one from another address book: kept
+                at = static_cast<int>(options.size());
+                options.push_back(label);
+            }
+            Row r{std::make_shared<DropdownWidget>(options, at), std::make_shared<TextInputWidget>(value)};
+            r.value->setPlaceholder(hint);
+            r.value->setFixedSize(0.0f, 32);
+            r.value->setFlexGrow(1.0f);
+            r.value->setAccessibilityLabel(hint);
+            if (focus) r.value->setAutofocus(true);
+            rows.push_back(std::move(r));
+        }
+        void show() {
+            col->clearChildren();
+            col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+            col->setGap(6);
+            for (const Row& r : rows) {
+                auto away = button("✕", 32, kGrey, [this, value = r.value] {
+                    std::erase_if(rows, [&](const Row& x) { return x.value == value; });
+                    show();
+                });
+                away->setFixedSize(32, 32);
+                away->setAccessibilityLabel("Remove");
+                auto line = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{std::make_shared<ContainerWidget>(104.0f, 32.0f, r.kind), r.value, away});
+                line->setCrossAxisAlignment(CrossAxisAlignment::Center);
+                line->setGap(6);
+                col->addChild(line);
+            }
+            auto more = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{button(add, 130, kGrey, [this] { append("", "", true); show(); })});
+            col->addChild(more);
+        }
+        [[nodiscard]] std::vector<Contact::Labelled> values() const {
+            std::vector<Contact::Labelled> out;
+            for (const Row& r : rows) if (r.value->text().find_first_not_of(' ') != std::string::npos) out.emplace_back(r.kind->selectedLabel(), r.value->text());
+            return out;
+        }
+    };
+
+    void showForm(const Contact& c) {
+        form_ = true;
+        right_->clearChildren();
+        auto title = std::make_shared<TextWidget>(c.id ? "Edit Contact" : "New Contact", 18.0f);
+        title->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+        title->setPadding(20);
+        right_->addChild(title);
+        right_->addChild(std::make_shared<DividerWidget>());
+
+        auto form = page(12);
+        const auto labelled = [&](const std::string& label, const std::shared_ptr<Widget>& what) {
+            auto col = std::make_shared<FlexColumn>(std::vector<std::shared_ptr<Widget>>{caption(label), what});
+            col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
+            col->setGap(4);
+            form->addChild(col);
+        };
+        const auto input = [&](const std::string& label, const std::string& hint, const std::string& value) {
+            auto in = std::make_shared<TextInputWidget>(value);
+            in->setPlaceholder(hint);
+            in->setFixedSize(0.0f, 32);
+            in->setAccessibilityLabel(label);
+            labelled(label, in);
+            return in;
+        };
+        const auto lines = [&](const std::string& label, const std::string& hint, const std::string& value) {
+            auto in = std::make_shared<MultilineTextInputWidget>(value);
+            in->setPlaceholder(hint);
+            in->setPadding(8);
+            in->setAccessibilityLabel(label);
+            in->setBackgroundColor(Color{0.15f, 0.15f, 0.17f, 1.0f});
+            auto view = std::make_shared<ScrollViewWidget>(in);
+            view->setFixedSize(0.0f, 84);
+            labelled(label, view);
+            return in;
+        };
+
+        auto first = input("First name", "First name", c.first);
+        first->setAutofocus(true);                        // ready to type into
+        auto last = input("Last name", "Last name", c.last);
+        phones_ = {{"Mobile", "Home", "Work", "Fax", "Phone"}, "Phone number", "+ Phone number", {}};
+        emails_ = {{"Email", "Home", "Work"}, "Email address", "+ Email address", {}};
+        for (const auto& [label, v] : c.phones) phones_.append(label, v);
+        for (const auto& [label, v] : c.emails) emails_.append(label, v);
+        if (c.phones.empty()) phones_.append("", "");
+        if (c.emails.empty()) emails_.append("", "");
+        phones_.show();
+        emails_.show();
+        labelled("Phone", phones_.col);
+        labelled("Email", emails_.col);
+        auto organization = input("Organization", "Organization", c.organization);
+        auto address = lines("Address", "Address", c.address);
+        auto birthday = input("Birthday", "1990-12-24, or 12-24 without the year", c.birth_year ? personal::birthdayText(c) : c.birth_month ? personal::birthdayText(c).substr(2) : "");
+        auto notes = lines("Notes", "Notes", c.notes);
+
+        auto wrong = std::make_shared<TextWidget>("", 12.0f);
+        wrong->setColor(0.95f, 0.55f, 0.45f, 1.0f);
+        auto save = button("Save", 80, kBlue, [=, this, old = c] {
+            Contact n = old;
+            n.first = first->text();
+            n.last = last->text();
+            n.phones = phones_.values();
+            n.emails = emails_.values();
+            n.organization = organization->text();
+            n.address = address->text();
+            n.notes = notes->text();
+            if (n.name().empty()) return wrong->setText("Enter a name, a number or an address.");
+            if (!personal::setBirthday(n, birthday->text())) return wrong->setText("Enter the birthday like 1990-12-24, or 12-24.");
+            callWithText<ContactsStatusResponse>(kService, n.id ? ContactsOpcode::Update : ContactsOpcode::Add, 0u, personal::writeAll<Contact>({n}),
+                                                 [this, wrong](const ContactsStatusResponse& r, const std::string&) {
+                if (!r.success_) return wrong->setText(r.id_ ? "Couldn't be saved. Is the disk full?" : "This contact was deleted meanwhile.");
+                selected_ = r.id_;
+                form_ = false;
+                load();
+            });
         });
+        auto cancel = button("Cancel", 80, kGrey, [this] {
+            if (selected_) showDetail(selected_);
+            else showNone();
+        });
+        save->setFixedSize(80, 36);
+        cancel->setFixedSize(80, 36);
+        auto row = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{save, cancel, wrong});
+        row->setCrossAxisAlignment(CrossAxisAlignment::Center);
+        row->setPadding(20);
+        row->setGap(12);
+        right_->addChild(row);
+    }
+
+    // ── Cards ───────────────────────────────────────────────────────────────
+    void pickToImport() {
+        auto* bus = XApplication::getBus();
+        if (!bus) return;
+        XFileDialog::pickToOpen(*bus, "Import contacts (.vcf)", "", [this](XFileDialog::Picked p) {
+            if (p.fd) import(std::move(p.fd), p.path);
+            else if (!p.cancelled) Toast::show("Couldn't open that file");
+        });
+    }
+
+    // The file itself, or (as the app was started with it) its path.
+    void import(fbx::xserver::UniqueFd file, const std::string& path) {
+        auto* bus = XApplication::getBus();
+        if (!bus) return;
+        ContactsImportRequest req{};
+        std::strncpy(req.path_, path.c_str(), sizeof(req.path_) - 1);
+        std::optional<fbx::xserver::UniqueFd> fd;
+        if (file) fd = std::move(file);
+        bus->Call(kService, static_cast<uint32_t>(ContactsOpcode::ImportVCard), {reinterpret_cast<const uint8_t*>(&req), sizeof(req)}, [](const XBusMessage& m) {
+            ContactsStatusResponse r{};
+            std::memcpy(&r, m.payload_, sizeof(r));
+            Toast::show(!r.count_ ? "No contacts found in that file" : !r.success_ ? "The contacts couldn't be saved. Is the disk full?"
+                        : r.count_ == 1 ? "Imported 1 contact" : "Imported " + std::to_string(r.count_) + " contacts");
+        }, std::move(fd));
+    }
+
+    void exportCards(uint32_t id, std::string name) {
+        std::replace(name.begin(), name.end(), '/', '-');
+        callWithText<ContactsStatusResponse>(kService, ContactsOpcode::ExportVCard, ContactsIdRequest{id, {}}, "",
+                                             [name](const ContactsStatusResponse& r, const std::string& cards) {
+            auto* bus = XApplication::getBus();
+            if (!r.success_ || !bus) { Toast::show("No contacts to export"); return; }
+            XFileDialog::pickToSave(*bus, "Export contacts", name, [cards](XFileDialog::Picked p) {
+                if (p.cancelled) return;
+                Toast::show(writeWhole(p.fd.get(), cards) ? "Exported" : "Couldn't write that file");
+            });
+        });
+    }
+
+    std::vector<Contact> people_;
+    std::string words_;
+    uint32_t selected_ = 0;
+    bool form_ = false;                // being filled in: not to be replaced
+    Rows phones_, emails_;
+    std::shared_ptr<FlexColumn> list_, right_;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string open_path;                              // --open <path>: a card to import
+    for (int i = 1; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--open") == 0) open_path = argv[i + 1];
+    static Contacts contacts;
+    auto root = contacts.build();
+    return XApplication::Run(root, "/tmp/freebsdx.sock", false, false, [open_path](XBusClient& xbus) { contacts.start(xbus, open_path); });
 }
