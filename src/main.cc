@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "shared/icons.h"
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
@@ -284,7 +285,7 @@ private:
             col->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
             col->setGap(6);
             for (const Row& r : rows) {
-                auto away = button("✕", 32, kGrey, [this, value = r.value] {
+                auto away = button(ICON_CLOSE, 32, kGrey, [this, value = r.value] {
                     std::erase_if(rows, [&](const Row& x) { return x.value == value; });
                     show();
                 });
