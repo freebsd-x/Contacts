@@ -10,6 +10,7 @@
 
 #include "xkit/widget.h"
 #include "xkit/application.h"
+#include "xkit/translator.h"
 #include "xkit/dialog.h"
 #include "xkit/file_dialog.h"
 #include "xkit/text_call.h"
@@ -56,13 +57,13 @@ bool matches(const Contact& c, const std::string& words) {
 }
 
 std::shared_ptr<TextWidget> caption(const std::string& text) {
-    auto t = std::make_shared<TextWidget>(text, 11.0f);
+    auto t = std::make_shared<TextWidget>(fbx::xkit::tr(text), 11.0f);   // (in the desktop's language)
     t->setColor(0.58f, 0.58f, 0.58f, 1.0f);
     return t;
 }
 
 std::shared_ptr<ButtonWidget> button(const std::string& text, float w, Color color, std::function<void()> done) {
-    auto b = std::make_shared<ButtonWidget>(text);
+    auto b = std::make_shared<ButtonWidget>(fbx::xkit::tr(text));
     b->setFixedSize(w, 30);
     b->setBackgroundColor(color);
     b->setBorderRadius(6.0f);
@@ -86,7 +87,7 @@ public:
     }
 
     void start(XBusClient& xbus, const std::string& open_path) {
-        XApplication::setTitle("Contacts");
+        XApplication::setTitle(fbx::xkit::tr("Contacts"));
         xbus.OnBroadcast([this](const XBusMessage& m) {
             if (std::strcmp(m.service_name_, kService) == 0 && m.opcode_ == static_cast<uint32_t>(ContactsOpcode::ContactChanged)) load();
         });
@@ -120,7 +121,7 @@ private:
         left->setBackgroundColor(Color{0.13f, 0.13f, 0.13f, 1.0f});
 
         auto search = std::make_shared<TextInputWidget>("");
-        search->setPlaceholder("Search contacts…");
+        search->setPlaceholder(fbx::xkit::tr("Search contacts…"));
         search->setFixedSize(0.0f, 32);
         search->setOnChanged([this](const std::string& q) { words_ = lower(q); showList(); });
         left->addChild(search);
@@ -173,7 +174,7 @@ private:
             list_->addChild(row);
         }
         if (!list_->children().empty()) return;
-        auto hint = std::make_shared<TextWidget>(people_.empty() ? "No contacts" : "No results", 13.0f);
+        auto hint = std::make_shared<TextWidget>(fbx::xkit::tr(people_.empty() ? "No contacts" : "No results"), 13.0f);
         hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);   // ≥ 4.5:1 on the list panel
         hint->setPadding(12);
         list_->addChild(hint);
@@ -183,7 +184,7 @@ private:
     void showNone() {
         form_ = false;
         right_->clearChildren();
-        auto hint = std::make_shared<TextWidget>("Select a contact", 16.0f);
+        auto hint = std::make_shared<TextWidget>(fbx::xkit::tr("Select a contact"), 16.0f);
         hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);
         hint->setPadding(40);
         right_->addChild(hint);
@@ -220,7 +221,7 @@ private:
         head->addChild(button("Edit", 60, kGrey, [this, c] { showForm(c); }));
         head->addChild(button("Export…", 80, kGrey, [this, c] { exportCards(c.id, c.name() + ".vcf"); }));
         head->addChild(button("Delete", 70, kRed, [c] {
-            Dialog::confirm("Delete this contact?", personal::cut(c.name(), 60) + " will be gone for good.", "Delete", [c] {
+            Dialog::confirm("Delete this contact?", fbx::xkit::trf("{0} will be gone for good.", {personal::cut(c.name(), 60)}), "Delete", [c] {
                 callWithText<ContactsStatusResponse>(kService, ContactsOpcode::Delete, ContactsIdRequest{c.id, {}}, "", [](const ContactsStatusResponse& r, const std::string&) {
                     if (!r.success_) Toast::show("Couldn't be deleted from the disk");
                 });
@@ -249,7 +250,8 @@ private:
         field("Address", c.address);
         if (c.birth_month) {
             static constexpr const char* kMonth[] = {"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
-            field("Birthday", std::string(kMonth[c.birth_month]) + " " + std::to_string(c.birth_day) + (c.birth_year ? ", " + std::to_string(c.birth_year) : ""));
+            field("Birthday", fbx::xkit::korean() ? (c.birth_year ? std::to_string(c.birth_year) + "년 " : "") + std::to_string(c.birth_month) + "월 " + std::to_string(c.birth_day) + "일"
+                                          : std::string(kMonth[c.birth_month]) + " " + std::to_string(c.birth_day) + (c.birth_year ? ", " + std::to_string(c.birth_year) : ""));
         }
         field("Notes", c.notes);
     }
@@ -259,7 +261,7 @@ private:
     struct Rows {
         std::vector<std::string> kinds;
         std::string hint, add;
-        struct Row { std::shared_ptr<DropdownWidget> kind; std::shared_ptr<TextInputWidget> value; };
+        struct Row { std::shared_ptr<DropdownWidget> kind; std::shared_ptr<TextInputWidget> value; std::vector<std::string> options; };
         std::vector<Row> rows;
         std::shared_ptr<FlexColumn> col = std::make_shared<FlexColumn>();
 
@@ -272,11 +274,14 @@ private:
                 at = static_cast<int>(options.size());
                 options.push_back(label);
             }
-            Row r{std::make_shared<DropdownWidget>(options, at), std::make_shared<TextInputWidget>(value)};
-            r.value->setPlaceholder(hint);
+            // (Shown in the desktop's language; kept as the English, or theirs.)
+            std::vector<std::string> shown;
+            for (const auto& o : options) shown.push_back(fbx::xkit::tr(o));
+            Row r{std::make_shared<DropdownWidget>(shown, at), std::make_shared<TextInputWidget>(value), options};
+            r.value->setPlaceholder(fbx::xkit::tr(hint));
             r.value->setFixedSize(0.0f, 32);
             r.value->setFlexGrow(1.0f);
-            r.value->setAccessibilityLabel(hint);
+            r.value->setAccessibilityLabel(fbx::xkit::tr(hint));
             if (focus) r.value->setAutofocus(true);
             rows.push_back(std::move(r));
         }
@@ -290,7 +295,7 @@ private:
                     show();
                 });
                 away->setFixedSize(32, 32);
-                away->setAccessibilityLabel("Remove");
+                away->setAccessibilityLabel(fbx::xkit::tr("Remove"));
                 auto line = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{std::make_shared<ContainerWidget>(104.0f, 32.0f, r.kind), r.value, away});
                 line->setCrossAxisAlignment(CrossAxisAlignment::Center);
                 line->setGap(6);
@@ -301,7 +306,7 @@ private:
         }
         [[nodiscard]] std::vector<Contact::Labelled> values() const {
             std::vector<Contact::Labelled> out;
-            for (const Row& r : rows) if (r.value->text().find_first_not_of(' ') != std::string::npos) out.emplace_back(r.kind->selectedLabel(), r.value->text());
+            for (const Row& r : rows) if (r.value->text().find_first_not_of(' ') != std::string::npos) out.emplace_back(r.kind->selected() >= 0 && r.kind->selected() < static_cast<int>(r.options.size()) ? r.options[static_cast<size_t>(r.kind->selected())] : r.kind->selectedLabel(), r.value->text());
             return out;
         }
     };
@@ -309,7 +314,7 @@ private:
     void showForm(const Contact& c) {
         form_ = true;
         right_->clearChildren();
-        auto title = std::make_shared<TextWidget>(c.id ? "Edit Contact" : "New Contact", 18.0f);
+        auto title = std::make_shared<TextWidget>(fbx::xkit::tr(c.id ? "Edit Contact" : "New Contact"), 18.0f);
         title->setColor(1.0f, 1.0f, 1.0f, 1.0f);
         title->setPadding(20);
         right_->addChild(title);
@@ -324,17 +329,17 @@ private:
         };
         const auto input = [&](const std::string& label, const std::string& hint, const std::string& value) {
             auto in = std::make_shared<TextInputWidget>(value);
-            in->setPlaceholder(hint);
+            in->setPlaceholder(fbx::xkit::tr(hint));
             in->setFixedSize(0.0f, 32);
-            in->setAccessibilityLabel(label);
+            in->setAccessibilityLabel(fbx::xkit::tr(label));
             labelled(label, in);
             return in;
         };
         const auto lines = [&](const std::string& label, const std::string& hint, const std::string& value) {
             auto in = std::make_shared<MultilineTextInputWidget>(value);
-            in->setPlaceholder(hint);
+            in->setPlaceholder(fbx::xkit::tr(hint));
             in->setPadding(8);
-            in->setAccessibilityLabel(label);
+            in->setAccessibilityLabel(fbx::xkit::tr(label));
             in->setBackgroundColor(Color{0.15f, 0.15f, 0.17f, 1.0f});
             auto view = std::make_shared<ScrollViewWidget>(in);
             view->setFixedSize(0.0f, 84);
@@ -371,11 +376,11 @@ private:
             n.organization = organization->text();
             n.address = address->text();
             n.notes = notes->text();
-            if (n.name().empty()) return wrong->setText("Enter a name, a number or an address.");
-            if (!personal::setBirthday(n, birthday->text())) return wrong->setText("Enter the birthday like 1990-12-24, or 12-24.");
+            if (n.name().empty()) return wrong->setText(fbx::xkit::tr("Enter a name, a number or an address."));
+            if (!personal::setBirthday(n, birthday->text())) return wrong->setText(fbx::xkit::tr("Enter the birthday like 1990-12-24, or 12-24."));
             callWithText<ContactsStatusResponse>(kService, n.id ? ContactsOpcode::Update : ContactsOpcode::Add, 0u, personal::writeAll<Contact>({n}),
                                                  [this, wrong](const ContactsStatusResponse& r, const std::string&) {
-                if (!r.success_) return wrong->setText(r.id_ ? "Couldn't be saved. Is the disk full?" : "This contact was deleted meanwhile.");
+                if (!r.success_) return wrong->setText(fbx::xkit::tr(r.id_ ? "Couldn't be saved. Is the disk full?" : "This contact was deleted meanwhile."));
                 selected_ = r.id_;
                 form_ = false;
                 load();
@@ -398,7 +403,7 @@ private:
     void pickToImport() {
         auto* bus = XApplication::getBus();
         if (!bus) return;
-        XFileDialog::pickToOpen(*bus, "Import contacts (.vcf)", "", [this](XFileDialog::Picked p) {
+        XFileDialog::pickToOpen(*bus, fbx::xkit::tr("Import contacts (.vcf)"), "", [this](XFileDialog::Picked p) {
             if (p.fd) import(std::move(p.fd), p.path);
             else if (!p.cancelled) Toast::show("Couldn't open that file");
         });
@@ -416,7 +421,7 @@ private:
             ContactsStatusResponse r{};
             std::memcpy(&r, m.payload_, sizeof(r));
             Toast::show(!r.count_ ? "No contacts found in that file" : !r.success_ ? "The contacts couldn't be saved. Is the disk full?"
-                        : r.count_ == 1 ? "Imported 1 contact" : "Imported " + std::to_string(r.count_) + " contacts");
+                        : fbx::xkit::trf(r.count_ == 1 ? "Imported {0} contact" : "Imported {0} contacts", {std::to_string(r.count_)}));
         }, std::move(fd));
     }
 
@@ -426,7 +431,7 @@ private:
                                              [name](const ContactsStatusResponse& r, const std::string& cards) {
             auto* bus = XApplication::getBus();
             if (!r.success_ || !bus) { Toast::show("No contacts to export"); return; }
-            XFileDialog::pickToSave(*bus, "Export contacts", name, [cards](XFileDialog::Picked p) {
+            XFileDialog::pickToSave(*bus, fbx::xkit::tr("Export contacts"), name, [cards](XFileDialog::Picked p) {
                 if (p.cancelled) return;
                 Toast::show(writeWhole(p.fd.get(), cards) ? "Exported" : "Couldn't write that file");
             });
