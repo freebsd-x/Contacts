@@ -34,7 +34,7 @@ using personal::Contact;
 namespace {
 
 constexpr const char* kService = "com.freebsdx.Contacts";
-constexpr Color kBlue{0.20f, 0.50f, 0.90f, 1.0f}, kGrey{0.25f, 0.25f, 0.28f, 1.0f}, kRed{0.75f, 0.15f, 0.15f, 1.0f};
+constexpr ThemeRole kBlue = ThemeRole::AccentFill, kGrey = ThemeRole::SurfaceRaised, kRed = ThemeRole::DangerFill;
 
 std::string lower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -57,16 +57,17 @@ bool matches(const Contact& c, const std::string& words) {
 }
 
 std::shared_ptr<TextWidget> caption(const std::string& text) {
-    auto t = std::make_shared<TextWidget>(fbx::xkit::tr(text), 11.0f);   // (in the desktop's language)
-    t->setColor(0.58f, 0.58f, 0.58f, 1.0f);
+    auto t = std::make_shared<TextWidget>(fbx::xkit::tr(text), textSize(TextRole::Caption));   // (in the desktop's language)
+    t->setColor(ThemeRole::TextSecondary);
     return t;
 }
 
-std::shared_ptr<ButtonWidget> button(const std::string& text, float w, Color color, std::function<void()> done) {
+std::shared_ptr<ButtonWidget> button(const std::string& text, float w, ThemeRole color, std::function<void()> done) {
     auto b = std::make_shared<ButtonWidget>(fbx::xkit::tr(text));
     b->setFixedSize(w, 30);
     b->setBackgroundColor(color);
-    b->setBorderRadius(6.0f);
+    b->setColor(color == kBlue ? ThemeRole::OnAccent : color == kRed ? ThemeRole::OnDanger : ThemeRole::Text);
+    b->setBorderRadius(radius::control);
     b->onClick(std::move(done));
     return b;
 }
@@ -80,7 +81,7 @@ public:
         right_ = std::make_shared<FlexColumn>();
         right_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
         right_->setFlexGrow(1.0f);
-        right_->setBackgroundColor(Color{0.10f, 0.10f, 0.10f, 1.0f});
+        right_->setBackgroundColor(ThemeRole::Background);
         root->addChild(right_);
         showNone();
         return root;
@@ -118,7 +119,7 @@ private:
         left->setFixedSize(280, 0.0f);
         left->setPadding(12);
         left->setGap(8);
-        left->setBackgroundColor(Color{0.13f, 0.13f, 0.13f, 1.0f});
+        left->setBackgroundColor(ThemeRole::Surface);
 
         auto search = std::make_shared<TextInputWidget>("");
         search->setPlaceholder(fbx::xkit::tr("Search contacts…"));
@@ -169,13 +170,13 @@ private:
             if (!words_.empty() && !matches(c, words_)) continue;
             auto row = std::make_shared<ButtonWidget>(c.name());
             row->setFixedSize(0.0f, 44);
-            row->setBackgroundColor(c.id == selected_ ? Color{0.20f, 0.50f, 0.90f, 0.25f} : Color{0.0f, 0.0f, 0.0f, 0.0f});
+            row->setBackgroundColor(c.id == selected_ ? ThemeRole::AccentSubtle : ThemeRole::None);
             row->onClick([this, id = c.id] { showDetail(id); showList(); });
             list_->addChild(row);
         }
         if (!list_->children().empty()) return;
         auto hint = std::make_shared<TextWidget>(fbx::xkit::tr(people_.empty() ? "No contacts" : "No results"), 13.0f);
-        hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);   // ≥ 4.5:1 on the list panel
+        hint->setColor(ThemeRole::TextSecondary);
         hint->setPadding(12);
         list_->addChild(hint);
     }
@@ -184,8 +185,8 @@ private:
     void showNone() {
         form_ = false;
         right_->clearChildren();
-        auto hint = std::make_shared<TextWidget>(fbx::xkit::tr("Select a contact"), 16.0f);
-        hint->setColor(0.58f, 0.58f, 0.58f, 1.0f);
+        auto hint = std::make_shared<TextWidget>(fbx::xkit::tr("Select a contact"), textSize(TextRole::Subtitle));
+        hint->setColor(ThemeRole::TextSecondary);
         hint->setPadding(40);
         right_->addChild(hint);
     }
@@ -214,7 +215,7 @@ private:
         head->setCrossAxisAlignment(CrossAxisAlignment::Center);
         head->setPadding(20);
         head->setGap(8);
-        auto name = std::make_shared<TextWidget>(c.name(), 22.0f);
+        auto name = std::make_shared<TextWidget>(c.name(), textSize(TextRole::LargeTitle));
         name->setColor(1.0f, 1.0f, 1.0f, 1.0f);
         name->setFlexGrow(1.0f);
         head->addChild(name);
@@ -237,8 +238,8 @@ private:
             col->setGap(4);
             for (size_t at = 0; at <= value.size();) {      // (a TextWidget is one line)
                 const size_t nl = std::min(value.find('\n', at), value.size());
-                auto line = std::make_shared<TextWidget>(value.substr(at, nl - at), 15.0f);
-                line->setColor(0.9f, 0.9f, 0.9f, 1.0f);
+                auto line = std::make_shared<TextWidget>(value.substr(at, nl - at), textSize(TextRole::Subtitle));
+                line->setColor(ThemeRole::Text);
                 col->addChild(line);
                 at = nl + 1;
             }
@@ -314,7 +315,7 @@ private:
     void showForm(const Contact& c) {
         form_ = true;
         right_->clearChildren();
-        auto title = std::make_shared<TextWidget>(fbx::xkit::tr(c.id ? "Edit Contact" : "New Contact"), 18.0f);
+        auto title = std::make_shared<TextWidget>(fbx::xkit::tr(c.id ? "Edit Contact" : "New Contact"), textSize(TextRole::Title));
         title->setColor(1.0f, 1.0f, 1.0f, 1.0f);
         title->setPadding(20);
         right_->addChild(title);
@@ -340,7 +341,8 @@ private:
             in->setPlaceholder(fbx::xkit::tr(hint));
             in->setPadding(8);
             in->setAccessibilityLabel(fbx::xkit::tr(label));
-            in->setBackgroundColor(Color{0.15f, 0.15f, 0.17f, 1.0f});
+            in->setBackgroundColor(ThemeRole::Surface);
+            in->setBorderRadius(radius::control);
             auto view = std::make_shared<ScrollViewWidget>(in);
             view->setFixedSize(0.0f, 84);
             labelled(label, view);
@@ -365,8 +367,8 @@ private:
         auto birthday = input("Birthday", "1990-12-24, or 12-24 without the year", c.birth_year ? personal::birthdayText(c) : c.birth_month ? personal::birthdayText(c).substr(2) : "");
         auto notes = lines("Notes", "Notes", c.notes);
 
-        auto wrong = std::make_shared<TextWidget>("", 12.0f);
-        wrong->setColor(0.95f, 0.55f, 0.45f, 1.0f);
+        auto wrong = std::make_shared<TextWidget>("", textSize(TextRole::Body));
+        wrong->setColor(ThemeRole::Danger);
         auto save = button("Save", 80, kBlue, [=, this, old = c] {
             Contact n = old;
             n.first = first->text();
