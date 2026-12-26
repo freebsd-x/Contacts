@@ -84,6 +84,8 @@ public:
         right_->setBackgroundColor(ThemeRole::Background);
         root->addChild(right_);
         showNone();
+        // (Said before the window is there: from then on the desktop asks.)
+        XApplication::setOnCloseRequest([this] { leaveForm([] { XApplication::closeWindow(); }); });
         return root;
     }
 
@@ -134,7 +136,7 @@ private:
         scroll->setFlexGrow(1.0f);
         left->addChild(scroll);
 
-        auto add = button("+ Add Contact", 0.0f, kBlue, [this] { showForm(Contact{}); });
+        auto add = button("+ Add Contact", 0.0f, kBlue, [this] { leaveForm([this] { showForm(Contact{}); }); });
         add->setFixedSize(0.0f, 36);
         left->addChild(add);
         auto files = std::make_shared<FlexRow>();
@@ -171,7 +173,7 @@ private:
             auto row = std::make_shared<ButtonWidget>(c.name());
             row->setFixedSize(0.0f, 44);
             row->setBackgroundColor(c.id == selected_ ? ThemeRole::AccentSubtle : ThemeRole::None);
-            row->onClick([this, id = c.id] { showDetail(id); showList(); });
+            row->onClick([this, id = c.id] { leaveForm([this, id] { showDetail(id); showList(); }); });
             list_->addChild(row);
         }
         if (!list_->children().empty()) return;
@@ -312,6 +314,13 @@ private:
         }
     };
 
+    // Before what would put something else in the form's place: what was typed there isn't
+    // dropped without a word.
+    void leaveForm(std::function<void()> then) {
+        if (!form_ || filled_() == as_opened_) return then();
+        Dialog::confirm("Discard your changes?", "What you've written will be gone.", "Discard", std::move(then));
+    }
+
     void showForm(const Contact& c) {
         form_ = true;
         right_->clearChildren();
@@ -369,7 +378,7 @@ private:
 
         auto wrong = std::make_shared<TextWidget>("", textSize(TextRole::Body));
         wrong->setColor(ThemeRole::Danger);
-        auto save = button("Save", 80, kBlue, [=, this, old = c] {
+        const auto typed = [=, this, old = c] {
             Contact n = old;
             n.first = first->text();
             n.last = last->text();
@@ -378,6 +387,12 @@ private:
             n.organization = organization->text();
             n.address = address->text();
             n.notes = notes->text();
+            return n;
+        };
+        filled_ = [typed, birthday] { return personal::writeAll<Contact>({typed()}) + birthday->text(); };
+        as_opened_ = filled_();
+        auto save = button("Save", 80, kBlue, [=, this] {
+            Contact n = typed();
             if (n.name().empty()) return wrong->setText(fbx::xkit::tr("Enter a name, a number or an address."));
             if (!personal::setBirthday(n, birthday->text())) return wrong->setText(fbx::xkit::tr("Enter the birthday like 1990-12-24, or 12-24."));
             callWithText<ContactsStatusResponse>(kService, n.id ? ContactsOpcode::Update : ContactsOpcode::Add, 0u, personal::writeAll<Contact>({n}),
@@ -444,6 +459,8 @@ private:
     std::string words_;
     uint32_t selected_ = 0;
     bool form_ = false;                // being filled in: not to be replaced
+    std::function<std::string()> filled_;   // all that's in it now
+    std::string as_opened_;
     Rows phones_, emails_;
     std::shared_ptr<FlexColumn> list_, right_;
 };
