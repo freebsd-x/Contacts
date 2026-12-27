@@ -132,6 +132,7 @@ private:
         list_ = std::make_shared<FlexColumn>();
         list_->setCrossAxisAlignment(CrossAxisAlignment::Stretch);
         list_->setGap(2);
+        list_->setArrowKeys(true);
         auto scroll = std::make_shared<ScrollViewWidget>(list_);
         scroll->setFlexGrow(1.0f);
         left->addChild(scroll);
@@ -172,6 +173,8 @@ private:
             if (!words_.empty() && !matches(c, words_)) continue;
             auto row = std::make_shared<ButtonWidget>(c.name());
             row->setFixedSize(0.0f, 44);
+            row->setKey(std::to_string(c.id));
+            row->setChosen(c.id == selected_);
             row->setBackgroundColor(c.id == selected_ ? ThemeRole::AccentSubtle : ThemeRole::None);
             row->onClick([this, id = c.id] { leaveForm([this, id] { showDetail(id); showList(); }); });
             list_->addChild(row);
