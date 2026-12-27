@@ -421,10 +421,11 @@ private:
                 if (!r.success_) return wrong->setText(fbx::xkit::tr(r.id_ ? "Couldn't be saved. Is the disk full?" : "This contact was deleted meanwhile."));
                 selected_ = r.id_;
                 form_ = false;
+                saves_ = nullptr;                                 // (saved: Enter once more isn't another)
                 load();
             });
         };
-        auto save = button("Save", 80, kBlue, [this] { saves_(); });
+        auto save = button("Save", 80, kBlue, [this] { if (saves_) saves_(); });
         auto cancel = button("Cancel", 80, kGrey, [this] { closeForm(); });
         save->setFixedSize(80, 36);
         cancel->setFixedSize(80, 36);
