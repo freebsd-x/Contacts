@@ -108,6 +108,11 @@ public:
             if (find(id)) { showDetail(id); showList(); }            // (else once they're read)
         };
         XApplication::setOnOpen(show);
+        XApplication::setOnEscape([this] {                         // (the form: closed, asked first if something's typed)
+            if (!form_) return false;
+            leaveForm([this] { closeForm(); });
+            return true;
+        });
         if (open_path.starts_with("contact:")) show(open_path);
         else if (!open_path.empty()) import({}, open_path);
         load();
@@ -267,6 +272,7 @@ private:
     struct Rows {
         std::vector<std::string> kinds;
         std::string hint, add;
+        std::function<void(const std::string&)> enter;
         struct Row { std::shared_ptr<DropdownWidget> kind; std::shared_ptr<TextInputWidget> value; std::vector<std::string> options; };
         std::vector<Row> rows;
         std::shared_ptr<FlexColumn> col = std::make_shared<FlexColumn>();
@@ -285,6 +291,7 @@ private:
             for (const auto& o : options) shown.push_back(fbx::xkit::tr(o));
             Row r{std::make_shared<DropdownWidget>(shown, at), std::make_shared<TextInputWidget>(value), options};
             r.value->setPlaceholder(fbx::xkit::tr(hint));
+            r.value->setOnSubmit(enter);
             r.value->setFixedSize(0.0f, 32);
             r.value->setFlexGrow(1.0f);
             r.value->setAccessibilityLabel(fbx::xkit::tr(hint));
@@ -324,6 +331,11 @@ private:
         Dialog::confirm("Discard your changes?", "What you've written will be gone.", "Discard", std::move(then));
     }
 
+    void closeForm() {
+        if (selected_) showDetail(selected_);
+        else showNone();
+    }
+
     void showForm(const Contact& c) {
         form_ = true;
         right_->clearChildren();
@@ -340,9 +352,12 @@ private:
             col->setGap(4);
             form->addChild(col);
         };
+        saves_ = nullptr;                                 // (below: Enter in a field of one line is Save)
+        const auto enter = [this](const std::string&) { if (saves_) saves_(); };
         const auto input = [&](const std::string& label, const std::string& hint, const std::string& value) {
             auto in = std::make_shared<TextInputWidget>(value);
             in->setPlaceholder(fbx::xkit::tr(hint));
+            in->setOnSubmit(enter);
             in->setFixedSize(0.0f, 32);
             in->setAccessibilityLabel(fbx::xkit::tr(label));
             labelled(label, in);
@@ -364,8 +379,8 @@ private:
         auto first = input("First name", "First name", c.first);
         first->setAutofocus(true);                        // ready to type into
         auto last = input("Last name", "Last name", c.last);
-        phones_ = {{"Mobile", "Home", "Work", "Fax", "Phone"}, "Phone number", "+ Phone number", {}};
-        emails_ = {{"Email", "Home", "Work"}, "Email address", "+ Email address", {}};
+        phones_ = {{"Mobile", "Home", "Work", "Fax", "Phone"}, "Phone number", "+ Phone number", enter, {}};
+        emails_ = {{"Email", "Home", "Work"}, "Email address", "+ Email address", enter, {}};
         for (const auto& [label, v] : c.phones) phones_.append(label, v);
         for (const auto& [label, v] : c.emails) emails_.append(label, v);
         if (c.phones.empty()) phones_.append("", "");
@@ -394,22 +409,23 @@ private:
         };
         filled_ = [typed, birthday] { return personal::writeAll<Contact>({typed()}) + birthday->text(); };
         as_opened_ = filled_();
-        auto save = button("Save", 80, kBlue, [=, this] {
+        saves_ = [=, this] {
             Contact n = typed();
             if (n.name().empty()) return wrong->setText(fbx::xkit::tr("Enter a name, a number or an address."));
             if (!personal::setBirthday(n, birthday->text())) return wrong->setText(fbx::xkit::tr("Enter the birthday like 1990-12-24, or 12-24."));
+            if (saving_) return;                                    // (Enter twice: one contact)
+            saving_ = true;
             callWithText<ContactsStatusResponse>(kService, n.id ? ContactsOpcode::Update : ContactsOpcode::Add, 0u, personal::writeAll<Contact>({n}),
                                                  [this, wrong](const ContactsStatusResponse& r, const std::string&) {
+                saving_ = false;
                 if (!r.success_) return wrong->setText(fbx::xkit::tr(r.id_ ? "Couldn't be saved. Is the disk full?" : "This contact was deleted meanwhile."));
                 selected_ = r.id_;
                 form_ = false;
                 load();
             });
-        });
-        auto cancel = button("Cancel", 80, kGrey, [this] {
-            if (selected_) showDetail(selected_);
-            else showNone();
-        });
+        };
+        auto save = button("Save", 80, kBlue, [this] { saves_(); });
+        auto cancel = button("Cancel", 80, kGrey, [this] { closeForm(); });
         save->setFixedSize(80, 36);
         cancel->setFixedSize(80, 36);
         auto row = std::make_shared<FlexRow>(std::vector<std::shared_ptr<Widget>>{save, cancel, wrong});
@@ -464,6 +480,8 @@ private:
     bool form_ = false;                // being filled in: not to be replaced
     std::function<std::string()> filled_;   // all that's in it now
     std::string as_opened_;
+    std::function<void()> saves_;           // its Save
+    bool saving_ = false;
     Rows phones_, emails_;
     std::shared_ptr<FlexColumn> list_, right_;
 };
