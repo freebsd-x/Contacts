@@ -132,6 +132,11 @@ private:
         search->setPlaceholder(fbx::xkit::tr("Search contacts…"));
         search->setFixedSize(0.0f, 32);
         search->setOnChanged([this](const std::string& q) { words_ = lower(q); showList(); });
+        search->setOnSubmit([this](const std::string&) {        // Enter: the first one found
+            if (words_.empty()) return;
+            const auto first = std::find_if(people_.begin(), people_.end(), [this](const Contact& c) { return matches(c, words_); });
+            if (first != people_.end()) leaveForm([this, id = first->id] { showDetail(id); showList(); });
+        });
         left->addChild(search);
 
         list_ = std::make_shared<FlexColumn>();
