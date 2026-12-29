@@ -231,7 +231,7 @@ private:
         head->setPadding(20);
         head->setGap(8);
         auto name = std::make_shared<TextWidget>(c.name(), textSize(TextRole::LargeTitle));
-        name->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+        name->setColor(ThemeRole::Text);
         name->setFlexGrow(1.0f);
         head->addChild(name);
         head->addChild(button("Edit", 60, kGrey, [this, c] { showForm(c); }));
@@ -345,7 +345,7 @@ private:
         form_ = true;
         right_->clearChildren();
         auto title = std::make_shared<TextWidget>(fbx::xkit::tr(c.id ? "Edit Contact" : "New Contact"), textSize(TextRole::Title));
-        title->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+        title->setColor(ThemeRole::Text);
         title->setPadding(20);
         right_->addChild(title);
         right_->addChild(std::make_shared<DividerWidget>());
