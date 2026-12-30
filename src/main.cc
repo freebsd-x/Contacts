@@ -25,7 +25,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "shared/hangul_names.h"
 #include "shared/icons.h"
+#include "shared/letter_case.h"
 
 using namespace fbx::xkit;
 using namespace fbx::shared;
@@ -36,10 +38,7 @@ namespace {
 constexpr const char* kService = "com.freebsdx.Contacts";
 constexpr ThemeRole kBlue = ThemeRole::AccentFill, kGrey = ThemeRole::SurfaceRaised, kRed = ThemeRole::DangerFill;
 
-std::string lower(std::string s) {
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
+std::string lower(const std::string& s) { return lowerCase(wholeSyllables(s)); }
 std::string digits(const std::string& s) {
     std::string out;
     for (const char c : s) if (c >= '0' && c <= '9') out += c;
